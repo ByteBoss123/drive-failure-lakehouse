@@ -43,6 +43,20 @@ covered by unit tests. `scripts/build_shared_notebooks.py` generates the Databri
 notebooks from it, and CI fails if they drift. Transforms are ANSI-safe (regex-gated date parsing, `try_cast`) because
 Databricks serverless enables ANSI mode.
 
+### Feature contract and refresh cadence
+
+The selected v1 model consumes **14 input features**: eight same-day SMART readings/counters and six engineered inputs (four 7-day counter deltas, the 7-day temperature mean, and a binary error-counter indicator). The v2 experiment adds 11 inputs (25 total), but was not selected on the May–June validation window. The source of truth is `FEATURE_COLS` in [lakehouse/transforms.py](lakehouse/transforms.py).
+
+Historical aggregation uses calendar-day windows ending at the current drive-day: 7-day windows are `[t-6, t]`, and 30-day windows are `[t-29, t]`. The model inputs do not include the failure flag, future failure date, or label. The scheduled workflow refreshes feature tables once daily at 6:30 a.m. America/New_York before scoring. This is the configured refresh cadence, not a measured end-to-end freshness SLA; actual publication lag and missing upstream snapshots are separate operational concerns.
+
+### Evaluation protocol and metric interpretation
+
+- Model selection: May–June validation only; the final temporal holdout begins July 1, 2018. A 7-day embargo prevents unresolved training labels from incorporating test-period failures.
+- Daily queue evaluation: July 1–September 24 (86 labeled days), 10 inspection slots per day, 860 queued drive-days, with a 7-day per-drive cooldown. A catch means a failing drive was queued during its final 7 days. The final 6 censored days are excluded.
+- Baseline: rank by SMART error-counter sum using the same daily capacity and cooldown. The unit of recall is distinct failing drives, not positive rows or individual alerts.
+- Exact recorded queue result: 75/148 (50.68%) for the model and 49/148 (33.11%) for the rule, a gain of 26 drives, 17.57 percentage points in catch rate, or 53.06% relative. See [reports/scoring_metrics.json](reports/scoring_metrics.json). The broader row-level alert-budget evaluation in [reports/model_metrics.json](reports/model_metrics.json) is a different experiment and must not be substituted for this daily queue result.
+- This is a historical replay, not a measured live fleet outcome. A changed queue budget, cooldown, lookahead horizon, or model configuration requires a separate reproducible run and saved results.
+
 ## Verified results (local reference run)
 
 Locally, PySpark 3.5.3 runs the transforms and Delta tables are written with delta-rs 1.6.6,
